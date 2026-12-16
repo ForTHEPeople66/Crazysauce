@@ -2,9 +2,9 @@
   "_readme": "Leaderboard config + fallback data for Sauce Boss. backend.url = the Web app URL of the sheet script (Code.gs). keyUrl = the Web app URL of the SECOND script (KeyServer.gs) that hands out the code the game needs to start. 'entries' are only shown when the online board can't be reached.",
   "backend": {
     "type": "google-sheets",
-    "url": ""
+    "url": "https://script.googleusercontent.com/a/macros/edu.soderkoping.se/echo?user_content_key=AYwcFuosMtYqKjvI9oToCxMdw7zsqRJ36odZZnpa-xKJXBLfAK5gZFfST7O00JoS5TUGlXs0_vlh12hTRi69RZLT5q2ZLY8UyqDHHEuFgith-gq-gW5QGjhFszi0a2vYP1m7e1XJwmrQD1DlaN9Dxioy444t5WugdmG7hRAz1hUoq30WBD4aAkq5gGaDJz6-4JJM-76Ntzri8j05nxpoYALJZUeX7pSfQMEOFgw7rJgyvxRZX-EPJvKV5rKJ9JaSx8YKXmQ6Zn9bQWVRZ9b4vwxL_9eq319RiySfTnuTkFlZx1tRhqzNrB0&lib=McvbsyHlUdo1RMgvJulZevAHl4vDo9lPg"
   },
-  "keyUrl": "",
+  "keyUrl": "https://script.google.com/macros/s/AKfycbwWLLNXuORqBM-ibLEQyEbb48hfI-fkgqm-5c5UhVUYllEmK-J0gPpeqCpJvtk7r1a4/exec",
   "limit": 20,
   "nameMaxLength": 12,
   "boards": [
