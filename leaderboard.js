@@ -63,8 +63,6 @@ function load(){
 var bgStarted=false;
 function startBackground(){
   fetchAll().then(settle); /* every leaderboard tab in one request */
-  if(bgStarted)return; /* timers start once, even if the gate is passed again in the same visit */
-  bgStarted=true;
   setTimeout(function(){flush();flushMoney();},2500); /* send anything that could not be sent last time */
   setTimeout(checkGrants,3000); /* gifts from the sheet's Admin tab */
   startGrantPolling();
@@ -127,17 +125,13 @@ function call(body){
 
 /* One try. Resolves {ok:true}, or {ok:false,reason:'wrong'|'locked',until} (locked until that time, in ms), or {ok:false,reason:'net',msg}
    (the server could not be reached: that does not use up the try). */
-var gateP=null;
 function gateTry(user,pass){
-  if(gateP)return gateP; /* a check is already on its way: share its answer, never send the code twice */
-  gateP=load().then(function(){
+  return load().then(function(){
     if(!online())return {ok:true}; /* nothing to protect */
-    if(gateOk())return {ok:true}; /* already passed (for example by the key script check) */
     var lk=gateLockedUntil();
     if(lk)return {ok:false,reason:'locked',until:lk};
-    return call({action:'gate',dev:devId(),user:String(user||'').trim(),pass:String(pass||'').trim()}).then(function(j){
+    return call({action:'gate',dev:devId(),user:String(user||''),pass:String(pass||'')}).then(function(j){
       if(j&&j.ok&&j.token){store(GATE_KEY,j.token);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||3600000)));store(LOCK_KEY,null);return {ok:true};}
-      if(gateOk())return {ok:true}; /* a pass arrived from another reply: a late refusal must not lock the device */
       if(j&&(j.reason==='wrong'||j.reason==='locked')){
         var until=Date.now()+(Number(j.wait)||600000);
         store(LOCK_KEY,String(until));
@@ -145,8 +139,7 @@ function gateTry(user,pass){
       }
       return {ok:false,reason:'net',msg:explain(j,'GATE')};
     });
-  }).then(function(r){gateP=null;return r;},function(e){gateP=null;throw e;});
-  return gateP;
+  });
 }
 
 /* ---- connection test: says in plain words which part is wrong ---- */
@@ -218,10 +211,8 @@ function explain(j,prefix){
 }
 
 /* action: 'register' or 'login'. Resolves {ok:true,name} or {ok:false,reason}. */
-var authP=null;
 function auth(action,name,password){
-  if(authP)return authP; /* a second tap on Create account / Log in waits for the first reply */
-  authP=load().then(function(){
+  return load().then(function(){
     if(!online())return {ok:false,reason:'Online leaderboard is not set up yet.'};
     name=String(name||'').replace(/\s+/g,' ').trim();
     if(!name)return {ok:false,reason:'Enter a username.'};
@@ -230,8 +221,7 @@ function auth(action,name,password){
       if(j&&j.ok&&j.token){store(NAME_KEY,j.name);store(TOKEN_KEY,j.token);setSkipped(false);return {ok:true,name:j.name};}
       return {ok:false,reason:explain(j,'AUTH')};
     });
-  }).then(function(r){authP=null;return r;},function(e){authP=null;throw e;});
-  return authP;
+  });
 }
 
 function boardById(id){
