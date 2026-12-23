@@ -19,7 +19,7 @@ The live game currently uses the original school-account deployment (`backend.ur
 | Infinite | Name, Score, Dips, Cash, Level, Mode, Updated |
 | Dips | Name, Score, Dips, Cash, Level, Mode, Updated (rebuilt from Normal + Infinite) |
 | Cash | Name, Score, Dips, Cash, Level, Mode, Updated (rebuilt from Normal + Infinite) |
-| Users | Name, Salt, PassHash, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel |
+| Users | Name, Password, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel (passwords are stored as plain text) |
 | Access | Dev, CodeUser, CodePass, CodeExp, LockUntil, PassToken, PassExp, LastSeen |
 | Money Log | Time, Name, Change, Balance, Source, Detail |
 | Admin | Id, Time, Name, Type, Item, Amount, Note, Status, Result |
@@ -34,6 +34,10 @@ The live game currently uses the original school-account deployment (`backend.ur
 4. Reload the spreadsheet. The **Sauce Boss** menu appears. Use **Sauce Boss → Setup tabs** once.
 5. Put the `/exec` URL in `leaderboard-data.json` at `backend.url`.
 6. To let a player in: **Sauce Boss → Show access code…**, type the 4-4 Device ID from the player's screen. Give them the username and password shown. The code is valid for 90 seconds; a wrong code locks the device for 10 minutes; a correct code gives that device a one-week pass.
+
+## Keep the sheet private
+
+The sheet holds device access passes, sign-in tokens and player passwords. Passwords are stored as plain text in the `Users` tab because the game is private and only friends play. Do not share the sheet with "anyone with the link". In the sheet, set **Share → General access → Restricted**.
 
 ## Key script
 

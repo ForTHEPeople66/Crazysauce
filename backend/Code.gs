@@ -9,7 +9,7 @@
  *   Infinite   Name, Score, Dips, Cash, Level, Mode, Updated   (best run per player, Infinite mode)
  *   Dips       Name, Score, Dips, Cash, Level, Mode, Updated   (derived from Normal + Infinite)
  *   Cash       Name, Score, Dips, Cash, Level, Mode, Updated   (derived from Normal + Infinite)
- *   Users      Name, Salt, PassHash, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel
+ *   Users      Name, Password, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel   (password stored as plain text)
  *   Access     Dev, CodeUser, CodePass, CodeExp, LockUntil, PassToken, PassExp, LastSeen
  *   Money Log  Time, Name, Change, Balance, Source, Detail
  *   Admin      Id, Time, Name, Type, Item, Amount, Note, Status, Result
@@ -54,7 +54,7 @@ var HEADERS = {
   'Infinite': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
   'Dips': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
   'Cash': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
-  'Users': ['Name', 'Salt', 'PassHash', 'Token', 'TokenExp', 'Created', 'LastSeen', 'TotalDips', 'BestScore', 'BestCash', 'BestLevel'],
+  'Users': ['Name', 'Password', 'Token', 'TokenExp', 'Created', 'LastSeen', 'TotalDips', 'BestScore', 'BestCash', 'BestLevel'],
   'Access': ['Dev', 'CodeUser', 'CodePass', 'CodeExp', 'LockUntil', 'PassToken', 'PassExp', 'LastSeen'],
   'Money Log': ['Time', 'Name', 'Change', 'Balance', 'Source', 'Detail'],
   'Admin': ['Id', 'Time', 'Name', 'Type', 'Item', 'Amount', 'Note', 'Status', 'Result'],
@@ -110,7 +110,11 @@ function ensureTabs() {
     var head = HEADERS[name];
     var cur = s.getRange(1, 1, 1, head.length).getValues()[0];
     var same = cur.join('\u0001') === head.join('\u0001');
-    if (!same) s.getRange(1, 1, 1, head.length).setValues([head]);
+    if (!same) {
+      s.getRange(1, 1, 1, head.length).setValues([head]);
+      var extra = s.getLastColumn() - head.length;
+      if (extra > 0) s.getRange(1, head.length + 1, 1, extra).clearContent();
+    }
   });
   var cfg = book.getSheetByName(TAB.CONFIG);
   if (cfg.getLastRow() < 2) {
@@ -151,20 +155,7 @@ function config_() {
   return out;
 }
 
-/* ---------- hashing and random ---------- */
-
-function hex_(bytes) {
-  var out = '';
-  for (var i = 0; i < bytes.length; i++) {
-    var b = (bytes[i] + 256) % 256;
-    out += (b < 16 ? '0' : '') + b.toString(16);
-  }
-  return out;
-}
-
-function sha256_(text) {
-  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8));
-}
+/* ---------- random ---------- */
 
 function rnd_(len) {
   var a = 'abcdefghijklmnopqrstuvwxyz0123456789', o = '';
@@ -269,15 +260,15 @@ function authUser_(name, token) {
   var u = findUser_(name);
   if (!u) return null;
   var d = u.data;
-  if (str_(d[3]) !== str_(token)) return null;
-  if (num_(d[4]) <= now_()) return null;
+  if (str_(d[2]) !== str_(token)) return null;
+  if (num_(d[3]) <= now_()) return null;
   return u;
 }
 
 function writeUser_(row, d) {
-  sheet_(TAB.USERS).getRange(row, 1, 1, 11).setValues([[
-    d[0], d[1], d[2], d[3], d[4] || 0, d[5] || 0, d[6] || 0,
-    d[7] || 0, d[8] || 0, d[9] || 0, d[10] || 1
+  sheet_(TAB.USERS).getRange(row, 1, 1, 10).setValues([[
+    d[0], d[1], d[2], d[3] || 0, d[4] || 0, d[5] || 0,
+    d[6] || 0, d[7] || 0, d[8] || 0, d[9] || 1
   ]]);
 }
 
@@ -382,11 +373,11 @@ function submitRun_(user, body) {
   var u = findUser_(name);
   if (u) {
     var d = u.data;
-    d[6] = now_();
-    d[7] = int_(d[7]) + run.dips;
-    d[8] = Math.max(int_(d[8]), run.score);
-    d[9] = Math.max(int_(d[9]), run.cash);
-    d[10] = Math.max(int_(d[10]) || 1, run.level);
+    d[5] = now_();
+    d[6] = int_(d[6]) + run.dips;
+    d[7] = Math.max(int_(d[7]), run.score);
+    d[8] = Math.max(int_(d[8]), run.cash);
+    d[9] = Math.max(int_(d[9]) || 1, run.level);
     writeUser_(u.row, d);
   }
   return { ok: true };
@@ -495,15 +486,16 @@ function doPost(e) {
         var now2 = now_();
         if (action === 'register') {
           if (existing) return json_({ ok: false, reason: 'That name is taken. Log in instead.' });
-          var salt = rnd_(16), token2 = rnd_(32);
-          sheet_(TAB.USERS).appendRow([cn.name, salt, sha256_(salt + ':' + password), token2, now2 + 30 * 86400000, now2, now2, 0, 0, 0, 1]);
+          var token2 = rnd_(32);
+          /* Password is stored as plain text: the sheet is private and only friends play. */
+          sheet_(TAB.USERS).appendRow([cn.name, password, token2, now2 + 30 * 86400000, now2, now2, 0, 0, 0, 1]);
           return json_({ ok: true, name: cn.name, token: token2 });
         }
         if (!existing) return json_({ ok: false, reason: 'Wrong username or password.' });
         var ud = existing.data;
-        if (str_(ud[2]) !== sha256_(str_(ud[1]) + ':' + password)) return json_({ ok: false, reason: 'Wrong username or password.' });
+        if (str_(ud[1]) !== password) return json_({ ok: false, reason: 'Wrong username or password.' });
         var token3 = rnd_(32);
-        ud[3] = token3; ud[4] = now2 + 30 * 86400000; ud[6] = now2;
+        ud[2] = token3; ud[3] = now2 + 30 * 86400000; ud[5] = now2;
         writeUser_(existing.row, ud);
         return json_({ ok: true, name: ud[0], token: token3 });
       } finally { l2.releaseLock(); }
