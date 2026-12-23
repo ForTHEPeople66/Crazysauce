@@ -19,12 +19,16 @@ The live game currently uses the original school-account deployment (`backend.ur
 | Infinite | Name, Score, Dips, Cash, Level, Mode, Updated |
 | Dips | Name, Score, Dips, Cash, Level, Mode, Updated (rebuilt from Normal + Infinite) |
 | Cash | Name, Score, Dips, Cash, Level, Mode, Updated (rebuilt from Normal + Infinite) |
-| Users | Name, Password, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel (passwords are stored as plain text) |
-| Access | Dev, CodeUser, CodePass, CodeExp, LockUntil, PassToken, PassExp, LastSeen |
+| Users | Name, Password, Code, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel (password is stored as plain text; Code is the 12-character login code) |
+| Access | Dev, Name, Code, CodeExp, LastSeen (one row per device login) |
 | Money Log | Time, Name, Change, Balance, Source, Detail |
 | Admin | Id, Time, Name, Type, Item, Amount, Note, Status, Result |
 | Errors | Time, Code, Detail, Name, Page, UserAgent |
 | Runs | RunId, Name, Time, Mode, Score, Dips, Cash, Level |
+
+## How the login works
+
+The player types a username on the game's login screen. `backend/Code.gs` makes a 12-character code from the username (the first 12 characters of a SHA-256 hash of the lower-case name, in upper case). The same username always gives the same code. The code is saved as that device's pass in the `Access` tab (`Dev, Name, Code, CodeExp, LastSeen`) and, when the player has an account, in the `Code` column of their `Users` row. The pass lasts `passTtlMs` (7 days); after that the player types the username again. There is no Device ID, no one-try code from the owner, and no lock.
 
 ## Deploy the sheet script
 
@@ -33,7 +37,7 @@ The live game currently uses the original school-account deployment (`backend.ur
 3. **Deploy → New deployment → Web app**. Execute as: **Me**. Who has access: **Anyone**. Copy the `/exec` URL.
 4. Reload the spreadsheet. The **Sauce Boss** menu appears. Use **Sauce Boss → Setup tabs** once.
 5. Put the `/exec` URL in `leaderboard-data.json` at `backend.url`.
-6. To let a player in: **Sauce Boss → Show access code…**, type the 4-4 Device ID from the player's screen. Give them the username and password shown. The code is valid for 90 seconds; a wrong code locks the device for 10 minutes; a correct code gives that device a one-week pass.
+6. Players log in by typing their username on the game's login screen. The code is made from the username, appears in the `Access` tab, and appears in the `Users` tab next to the account. No code from the owner is needed.
 
 ## Keep the sheet private
 
@@ -41,7 +45,7 @@ The sheet holds device access passes, sign-in tokens and player passwords. Passw
 
 ## Key script
 
-`KeyServer.gs` is not in this repository because it holds the game key that decrypts `index.html`. It must match the key used to build `index.html`. Its checks go through the sheet script actions `verify` (device pass) and `ping`.
+`KeyServer.gs` is not in this repository because it holds the game key that decrypts `index.html`. It must match the key used to build `index.html`. Its checks go through the sheet script (`verify`, or a GET with `gate` and `dev`) and `ping`. Point `SHEET_SCRIPT_URL` in the key script at this sheet script's `/exec` URL, then deploy a new version of the key script.
 
 ## Switching the game to the new sheet
 

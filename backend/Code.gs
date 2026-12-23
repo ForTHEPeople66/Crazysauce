@@ -9,8 +9,8 @@
  *   Infinite   Name, Score, Dips, Cash, Level, Mode, Updated   (best run per player, Infinite mode)
  *   Dips       Name, Score, Dips, Cash, Level, Mode, Updated   (derived from Normal + Infinite)
  *   Cash       Name, Score, Dips, Cash, Level, Mode, Updated   (derived from Normal + Infinite)
- *   Users      Name, Password, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel   (password stored as plain text)
- *   Access     Dev, CodeUser, CodePass, CodeExp, LockUntil, PassToken, PassExp, LastSeen
+ *   Users      Name, Password, Code, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel   (password stored as plain text)
+ *   Access     Dev, Name, Code, CodeExp, LastSeen
  *   Money Log  Time, Name, Change, Balance, Source, Detail
  *   Admin      Id, Time, Name, Type, Item, Amount, Note, Status, Result
  *   Errors     Time, Code, Detail, Name, Page, UserAgent
@@ -23,7 +23,7 @@
  * Actions used by leaderboard.js:
  *   GET  ?ping=1                         -> {ok, version, pong}
  *   GET  ?all=1&spec=..&limit=..&gate=..&dev=.. -> {ok, version, boards:{id:[row]}}
- *   POST {action:'gate', dev, user, pass}       -> {ok, token, ttl} | {ok:false, reason:'wrong'|'locked', wait}
+ *   POST {action:'gate', dev, name}             -> {ok, token, code, name, ttl}  (12-character code made from the username)
  *   POST {action:'register', name, password}    -> {ok, name, token}
  *   POST {action:'login', name, password}       -> {ok, name, token}
  *   POST {action:'stage', name, token, mode}    -> {ok, ticket}
@@ -33,8 +33,13 @@
  *   POST {action:'grants', name, token}         -> {ok, grants:[{id,type,kind,item,amount,note}]}
  *   POST {action:'ack', name, token, results:[{id,ok,msg}]}
  *   POST {action:'log', code, detail, name, page, ua}
- *   POST {action:'verify', dev, gate}           -> used by KeyServer.gs to check an access pass
- * Every action except 'gate' must carry the access pass (gate) and the device id (dev).
+ *   POST {action:'verify', dev, gate}           -> used by KeyServer.gs to check a login code
+ *   GET  ?gate=..&dev=..                        -> the same check, for key scripts that use GET
+ * Every action except 'gate' must carry the login code (gate) and the device id (dev).
+ *
+ * Login: the player types a username. The script makes a 12-character code from the username
+ * (the same name always gives the same code), saves it as the pass for that device in the Access
+ * tab, and saves it in the Code column of the player's Users row when an account exists.
  */
 
 var VERSION = 21;
@@ -54,8 +59,8 @@ var HEADERS = {
   'Infinite': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
   'Dips': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
   'Cash': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
-  'Users': ['Name', 'Password', 'Token', 'TokenExp', 'Created', 'LastSeen', 'TotalDips', 'BestScore', 'BestCash', 'BestLevel'],
-  'Access': ['Dev', 'CodeUser', 'CodePass', 'CodeExp', 'LockUntil', 'PassToken', 'PassExp', 'LastSeen'],
+  'Users': ['Name', 'Password', 'Code', 'Token', 'TokenExp', 'Created', 'LastSeen', 'TotalDips', 'BestScore', 'BestCash', 'BestLevel'],
+  'Access': ['Dev', 'Name', 'Code', 'CodeExp', 'LastSeen'],
   'Money Log': ['Time', 'Name', 'Change', 'Balance', 'Source', 'Detail'],
   'Admin': ['Id', 'Time', 'Name', 'Type', 'Item', 'Amount', 'Note', 'Status', 'Result'],
   'Errors': ['Time', 'Code', 'Detail', 'Name', 'Page', 'UserAgent'],
@@ -135,7 +140,6 @@ function setupTabs() {
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Sauce Boss')
-    .addItem('Show access code…', 'menuShowAccessCode')
     .addItem('Setup tabs', 'setupTabs')
     .addToUi();
 }
@@ -155,7 +159,25 @@ function config_() {
   return out;
 }
 
-/* ---------- random ---------- */
+/* ---------- random and login codes ---------- */
+
+function hex_(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var b = (bytes[i] + 256) % 256;
+    out += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return out;
+}
+
+function sha256_(text) {
+  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8));
+}
+
+/* The login code: 12 characters made from the username. The same name always gives the same code. */
+function userCode_(name) {
+  return sha256_('sauceboss login code:' + str_(name).trim().toLowerCase()).slice(0, 12).toUpperCase();
+}
 
 function rnd_(len) {
   var a = 'abcdefghijklmnopqrstuvwxyz0123456789', o = '';
@@ -163,13 +185,7 @@ function rnd_(len) {
   return o;
 }
 
-function rndFrom_(alphabet, len) {
-  var o = '';
-  for (var i = 0; i < len; i++) o += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
-  return o;
-}
-
-/* ---------- access: device passes and one-try codes ---------- */
+/* ---------- access: device login codes ---------- */
 
 function findAccess_(dev) {
   var v = values_(TAB.ACCESS), d = str_(dev).trim();
@@ -181,14 +197,14 @@ function findAccess_(dev) {
 
 function newAccessRow_(dev) {
   var s = sheet_(TAB.ACCESS);
-  var blank = ['', '', '', 0, 0, '', 0, 0];
+  var blank = ['', '', '', 0, 0];
   blank[0] = str_(dev).trim();
   s.appendRow(blank);
   return findAccess_(dev);
 }
 
 function writeAccess_(row, data) {
-  sheet_(TAB.ACCESS).getRange(row, 1, 1, 8).setValues([[data[0], data[1], data[2], data[3] || 0, data[4] || 0, data[5] || '', data[6] || 0, data[7] || 0]]);
+  sheet_(TAB.ACCESS).getRange(row, 1, 1, 5).setValues([[data[0], data[1] || '', data[2] || '', data[3] || 0, data[4] || 0]]);
 }
 
 function gatePass_(dev, gate) {
@@ -196,46 +212,26 @@ function gatePass_(dev, gate) {
   var a = findAccess_(dev);
   if (!a) return null;
   var d = a.data;
-  if (str_(d[5]) !== str_(gate)) return null;
-  if (num_(d[6]) <= now_()) return null;
+  if (str_(d[2]) !== str_(gate)) return null;
+  if (num_(d[3]) <= now_()) return null;
   return a;
 }
 
-function deviceKey_(dev) {
-  return str_(dev).toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
-
-/* Menu: the owner types the 4-4 Device ID from the player's screen and reads out the code. */
-function menuShowAccessCode() {
-  var ui = SpreadsheetApp.getUi();
-  var res = ui.prompt('Sauce Boss access code', 'Type the Device ID from the player\'s screen (for example T9RC-PRAE):', ui.ButtonSet.OK_CANCEL);
-  if (res.getSelectedButton() !== ui.Button.OK) return;
-  var typed = deviceKey_(res.getResponseText());
-  if (typed.length < 4) {
-    ui.alert('That Device ID is too short.');
-    return;
-  }
-  ensureTabs();
-  var cfg = config_();
-  var s = sheet_(TAB.ACCESS);
-  var v = s.getDataRange().getValues();
-  var row = 0, data = null;
-  for (var i = 1; i < v.length; i++) {
-    var full = deviceKey_(v[i][0]);
-    if (full && (full === typed || full.indexOf(typed) === 0 || typed.indexOf(full) === 0)) { row = i + 1; data = v[i]; break; }
-  }
-  if (!row) {
-    ui.alert('No device with that ID has tried to enter yet. Ask the player to reload the game and read the Device ID on the access code screen.');
-    return;
-  }
-  var user = 'BOSS-' + rndFrom_('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 3);
-  var pass = rndFrom_('0123456789', 4);
+/* The login: username -> 12-character code. Saves the code for this device (Access tab) and on the account row (Users tab). */
+function loginCode_(dev, rawName, cfg) {
+  var cn = cleanName_(rawName, cfg.nameMaxLength);
+  if (cn.err) return { err: cn.err };
+  var code = userCode_(cn.name);
   var now = now_();
-  var d = [data[0], user, pass, now + cfg.codeTtlMs, 0, data[5] || '', data[6] || 0, data[7] || 0];
-  writeAccess_(row, d);
-  var until = new Date(now + cfg.codeTtlMs);
-  var hh = ('0' + until.getHours()).slice(-2), mm = ('0' + until.getMinutes()).slice(-2), ss2 = ('0' + until.getSeconds()).slice(-2);
-  ui.alert('Access code for ' + str_(data[0]).slice(0, 8).toUpperCase() + '\n\nUsername: ' + user + '\nPassword: ' + pass + '\n\nValid for ' + Math.round(cfg.codeTtlMs / 1000) + ' seconds (until ' + hh + ':' + mm + ':' + ss2 + ').\nOne try only: a wrong code locks the device for ' + Math.round(cfg.lockMs / 60000) + ' minutes.');
+  var a = findAccess_(dev);
+  if (!a) a = newAccessRow_(dev);
+  writeAccess_(a.row, [a.data[0], cn.name, code, now + cfg.passTtlMs, now]);
+  var u = findUser_(cn.name);
+  if (u && str_(u.data[2]) !== code) {
+    u.data[2] = code;
+    writeUser_(u.row, u.data);
+  }
+  return { name: cn.name, code: code };
 }
 
 /* ---------- users ---------- */
@@ -260,15 +256,15 @@ function authUser_(name, token) {
   var u = findUser_(name);
   if (!u) return null;
   var d = u.data;
-  if (str_(d[2]) !== str_(token)) return null;
-  if (num_(d[3]) <= now_()) return null;
+  if (str_(d[3]) !== str_(token)) return null;
+  if (num_(d[4]) <= now_()) return null;
   return u;
 }
 
 function writeUser_(row, d) {
-  sheet_(TAB.USERS).getRange(row, 1, 1, 10).setValues([[
-    d[0], d[1], d[2], d[3] || 0, d[4] || 0, d[5] || 0,
-    d[6] || 0, d[7] || 0, d[8] || 0, d[9] || 1
+  sheet_(TAB.USERS).getRange(row, 1, 1, 11).setValues([[
+    d[0], d[1], d[2], d[3], d[4] || 0, d[5] || 0, d[6] || 0,
+    d[7] || 0, d[8] || 0, d[9] || 0, d[10] || 1
   ]]);
 }
 
@@ -373,11 +369,11 @@ function submitRun_(user, body) {
   var u = findUser_(name);
   if (u) {
     var d = u.data;
-    d[5] = now_();
-    d[6] = int_(d[6]) + run.dips;
-    d[7] = Math.max(int_(d[7]), run.score);
-    d[8] = Math.max(int_(d[8]), run.cash);
-    d[9] = Math.max(int_(d[9]) || 1, run.level);
+    d[6] = now_();
+    d[7] = int_(d[7]) + run.dips;
+    d[8] = Math.max(int_(d[8]), run.score);
+    d[9] = Math.max(int_(d[9]), run.cash);
+    d[10] = Math.max(int_(d[10]) || 1, run.level);
     writeUser_(u.row, d);
   }
   return { ok: true };
@@ -388,7 +384,11 @@ function submitRun_(user, body) {
 function doGet(e) {
   try {
     var p = (e && e.parameter) || {};
-    if (!p.all) return json_({ ok: true, version: VERSION, pong: true });
+    if (!p.all) {
+      /* The key script checks a login code (some key scripts use GET). */
+      if (p.gate && p.dev) return gatePass_(p.dev, p.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
+      return json_({ ok: true, version: VERSION, pong: true });
+    }
     if (!gatePass_(p.dev, p.gate)) return json_({ ok: false, reason: 'gate' });
 
     var cfg = config_();
@@ -415,7 +415,7 @@ function doGet(e) {
     var a = findAccess_(p.dev);
     if (a) {
       var d = a.data;
-      d[7] = now_();
+      d[4] = now_();
       writeAccess_(a.row, d);
     }
     return json_({ ok: true, version: VERSION, boards: boards });
@@ -433,32 +433,19 @@ function doPost(e) {
     var action = str_(body.action);
     var cfg = config_();
 
-    /* The gate check is the only action without a pass. A device gets one try; a wrong code locks it. */
+    /* The login is the only action without a code. A username becomes a 12-character code and a device pass. */
     if (action === 'gate') {
       var l = lock_();
       try {
         var dev = str_(body.dev).trim();
-        if (dev.length < 8) return json_({ ok: false, reason: 'wrong', wait: cfg.lockMs });
-        var a = findAccess_(dev);
-        if (!a) return json_({ ok: false, reason: 'wrong', wait: cfg.lockMs });
-        var d = a.data, now = now_();
-        if (num_(d[4]) > now) return json_({ ok: false, reason: 'locked', wait: num_(d[4]) - now });
-        var okCode = num_(d[3]) > now && str_(d[1]) === str_(body.user) && str_(d[2]) === str_(body.pass);
-        if (!okCode) {
-          d[3] = 0; d[1] = ''; d[2] = '';
-          d[4] = now + cfg.lockMs;
-          writeAccess_(a.row, d);
-          return json_({ ok: false, reason: 'wrong', wait: cfg.lockMs });
-        }
-        var token = rnd_(40);
-        d[1] = ''; d[2] = ''; d[3] = 0; d[4] = 0;
-        d[5] = token; d[6] = now + cfg.passTtlMs; d[7] = now;
-        writeAccess_(a.row, d);
-        return json_({ ok: true, token: token, ttl: cfg.passTtlMs });
+        if (dev.length < 8) return json_({ ok: false, reason: 'bad request' });
+        var out = loginCode_(dev, body.name != null ? body.name : body.user, cfg);
+        if (out.err) return json_({ ok: false, reason: out.err });
+        return json_({ ok: true, token: out.code, code: out.code, name: out.name, ttl: cfg.passTtlMs });
       } finally { l.releaseLock(); }
     }
 
-    /* KeyServer.gs asks whether an access pass is still valid. */
+    /* KeyServer.gs asks whether a login code is still valid. */
     if (action === 'verify') {
       return gatePass_(body.dev, body.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
     }
@@ -488,14 +475,14 @@ function doPost(e) {
           if (existing) return json_({ ok: false, reason: 'That name is taken. Log in instead.' });
           var token2 = rnd_(32);
           /* Password is stored as plain text: the sheet is private and only friends play. */
-          sheet_(TAB.USERS).appendRow([cn.name, password, token2, now2 + 30 * 86400000, now2, now2, 0, 0, 0, 1]);
+          sheet_(TAB.USERS).appendRow([cn.name, password, userCode_(cn.name), token2, now2 + 30 * 86400000, now2, now2, 0, 0, 0, 1]);
           return json_({ ok: true, name: cn.name, token: token2 });
         }
         if (!existing) return json_({ ok: false, reason: 'Wrong username or password.' });
         var ud = existing.data;
         if (str_(ud[1]) !== password) return json_({ ok: false, reason: 'Wrong username or password.' });
         var token3 = rnd_(32);
-        ud[2] = token3; ud[3] = now2 + 30 * 86400000; ud[5] = now2;
+        ud[2] = userCode_(ud[0]); ud[3] = token3; ud[4] = now2 + 30 * 86400000; ud[6] = now2;
         writeUser_(existing.row, ud);
         return json_({ ok: true, name: ud[0], token: token3 });
       } finally { l2.releaseLock(); }
