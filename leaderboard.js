@@ -2,14 +2,13 @@
    - Settings come from leaderboard-data.json; scores/accounts live in a Google Sheet via the Apps Script in Code.gs.
    - All tabs are fetched in ONE request while the loading screen plays, then cached, so switching tabs is instant.
    - Anything that fails gets an error code (shown to the player) and is reported to the "Errors" tab of the sheet.
-   Access gate: the game shows a Device ID and asks for a username + password that only exist in the sheet
-   (Sauce Boss > Show access code, then type the Device ID). Every device has its own code, it changes every 90 seconds, and a
-   device gets ONE try (a wrong code locks it for 10 minutes). A correct code gives the device a pass that lasts one week and
-   that every request to the sheet must carry (it only works on the device it was made for).
+   Login: the player types a username. The sheet script makes a 12-character code from the username (the same name always
+   gives the same code), saves it in the Access tab and in the Users tab next to the account, and that code is the device
+   pass for one week. Every request to the sheet must carry the pass (it only works on the device it was made for).
    Error codes:
      CFG-101  leaderboard-data.json could not be loaded
-     GATE-101 / GATE-102  access code check: server unreachable / unexpected reply
-     GATE-401  the pass ran out (it lasts one week), was revoked, or is not for this device: reload the game and enter the code again
+     GATE-101 / GATE-102  login check: server unreachable / unexpected reply
+     GATE-401  the pass ran out (it lasts one week), was revoked, or is not for this device: reload the game and log in with your username again
      LB-101   scores request failed (network / HTTP)
      LB-102   scores reply not understood (old Code.gs deployed?)
      AUTH-101 / AUTH-102   sign-in server unreachable / unexpected reply
@@ -54,12 +53,12 @@ function load(){
     })
     .then(function(){
       if(online()&&gateOk())startBackground();
-      else settle(); /* nothing to load until the access code has been entered */
+      else settle(); /* nothing to load until the player has logged in */
     });
   return ready;
 }
 
-/* Everything that talks to the sheet, started once the access gate has been passed. */
+/* Everything that talks to the sheet, started once the player has logged in. */
 var bgStarted=false;
 function startBackground(){
   fetchAll().then(settle); /* every leaderboard tab in one request */
@@ -82,10 +81,10 @@ function logout(){store(NAME_KEY,null);store(TOKEN_KEY,null);}
 function skipped(){return read(SKIP_KEY)==='1';}
 function setSkipped(v){store(SKIP_KEY,v?'1':null);}
 
-/* ---- access gate ---- */
-var GATE_KEY='sauceboss-gate',GATE_EXP_KEY='sauceboss-gate-exp',DEV_KEY='sauceboss-dev',LOCK_KEY='sauceboss-gatelock';
+/* ---- login and device pass ---- */
+var GATE_KEY='sauceboss-gate',GATE_EXP_KEY='sauceboss-gate-exp',DEV_KEY='sauceboss-dev';
 var gateNoted=0,gateHandler=null;
-/* The first 8 characters are the Device ID shown on the gate screen (letters and digits that are easy to read out loud). */
+/* The device id is made once per browser. The login code only works on the device it was made for. */
 function devId(){
   var d=read(DEV_KEY);
   if(!d){
@@ -100,9 +99,9 @@ function deviceShort(){var d=devId().slice(0,8).toUpperCase();return d.slice(0,4
 function gateExp(){return Number(read(GATE_EXP_KEY))||0;}
 function gateOk(){return !!read(GATE_KEY)&&(Number(read(GATE_EXP_KEY))||0)>Date.now();}
 function gateToken(){return gateOk()?read(GATE_KEY):'';}
-function gateLockedUntil(){var u=Number(read(LOCK_KEY))||0;return u>Date.now()?u:0;}
+function gateLockedUntil(){return 0;} /* kept for older game code: the username login has no lock */
 function onGateNeeded(fn){gateHandler=fn;}
-function notifyGate(){ /* tells the game to ask for the access code (at most every 4 seconds) */
+function notifyGate(){ /* tells the game to show the login screen again (at most every 4 seconds) */
   var now=Date.now();
   if(gateHandler&&now-gateNoted>4000){gateNoted=now;try{gateHandler();}catch(e){}}
 }
@@ -125,25 +124,20 @@ function call(body){
     .then(function(j){if(j&&j.reason==='gate'&&body.action!=='gate')gateLose();return j;});
 }
 
-/* One try. Resolves {ok:true}, or {ok:false,reason:'wrong'|'locked',until} (locked until that time, in ms), or {ok:false,reason:'net',msg}
-   (the server could not be reached: that does not use up the try). */
+/* Logs in with a username. Resolves {ok:true}, or {ok:false,msg}. The sheet makes a 12-character code from the
+   username and that code is the device pass. A second call while one is on its way shares the same request. */
 var gateP=null;
-function gateTry(user,pass){
-  if(gateP)return gateP; /* a check is already on its way: share its answer, never send the code twice */
+function gateTry(name){
+  if(gateP)return gateP;
   gateP=load().then(function(){
     if(!online())return {ok:true}; /* nothing to protect */
-    if(gateOk())return {ok:true}; /* already passed (for example by the key script check) */
-    var lk=gateLockedUntil();
-    if(lk)return {ok:false,reason:'locked',until:lk};
-    return call({action:'gate',dev:devId(),user:String(user||'').trim(),pass:String(pass||'').trim()}).then(function(j){
-      if(j&&j.ok&&j.token){store(GATE_KEY,j.token);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||3600000)));store(LOCK_KEY,null);return {ok:true};}
-      if(gateOk())return {ok:true}; /* a pass arrived from another reply: a late refusal must not lock the device */
-      if(j&&(j.reason==='wrong'||j.reason==='locked')){
-        var until=Date.now()+(Number(j.wait)||600000);
-        store(LOCK_KEY,String(until));
-        return {ok:false,reason:j.reason,until:until};
-      }
-      return {ok:false,reason:'net',msg:explain(j,'GATE')};
+    if(gateOk())return {ok:true}; /* already logged in (for example by the key script check) */
+    name=String(name||'').replace(/\s+/g,' ').trim();
+    if(!name)return {ok:false,msg:'Enter your username.'};
+    return call({action:'gate',dev:devId(),name:name}).then(function(j){
+      if(j&&j.ok&&j.token){store(GATE_KEY,j.token);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||3600000)));return {ok:true};}
+      if(gateOk())return {ok:true}; /* a pass arrived from another reply */
+      return {ok:false,msg:explain(j,'GATE')};
     });
   }).then(function(r){gateP=null;return r;},function(e){gateP=null;throw e;});
   return gateP;
@@ -206,7 +200,7 @@ function report(code,detail){
 /* Turns a failed reply into a player-friendly message that includes the error code, and reports it. */
 function explain(j,prefix){
   j=j||{};
-  if(j.reason==='gate')return 'Your access has run out (error GATE-401). Reload the game and enter the access code again.';
+  if(j.reason==='gate')return 'Your login has run out (error GATE-401). Reload the game and log in with your username again.';
   if(j.reason==='net'){
     report(prefix+'-101',j.raw);
     if(prefix==='GATE')return 'Could not reach the sheet script (error GATE-101). Your internet may be fine: this also happens when the script is not deployed with "Who has access: Anyone", or its address in leaderboard-data.json is wrong. Tap Test connection to see which.';
@@ -261,7 +255,7 @@ function fetchAll(){
         lastErr='';return true;
       })
       .catch(function(e){
-        if(e&&e.code==='')return false; /* the pass expired: the game asks for the code again, nothing to report */
+        if(e&&e.code==='')return false; /* the pass expired: the game asks for the username again, nothing to report */
         lastErr=(e&&e.code)||'LB-101';
         report(lastErr,(e&&e.detail)||String(e));
         return false;
@@ -501,7 +495,7 @@ function submit(r){
       if(j&&j.ok){run.ticket='';invalidate();return {ok:true};}
       if(j&&j.reason==='auth'){logout();return {ok:false,reason:'Please sign in again.',needLogin:true};}
       if(j&&j.reason==='gate'){
-        enqueue({name:getName(),data:data}); /* kept on this device and sent once the code is entered again */
+        enqueue({name:getName(),data:data}); /* kept on this device and sent once the player logs in again */
         return {ok:true,queued:true,code:'GATE-401',reason:explain(j,'SUB')};
       }
       if(j&&(j.reason==='net'||j.reason==='bad-reply')){
