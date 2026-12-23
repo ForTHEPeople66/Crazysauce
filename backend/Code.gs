@@ -21,7 +21,7 @@
  * leaderboard-data.json (backend.url).
  *
  * Actions used by leaderboard.js:
- *   GET  ?ping=1                         -> {ok, version, pong}
+ *   GET  ?ping=1                         -> {ok, version, pong, login:'username-code'}  (the login flag lets the game spot an old sheet script)
  *   GET  ?all=1&spec=..&limit=..&gate=..&dev=.. -> {ok, version, boards:{id:[row]}}
  *   POST {action:'gate', dev, name}             -> {ok, token, code, name, ttl}  (12-character code made from the username)
  *   POST {action:'register', name, password}    -> {ok, name, token}
@@ -387,7 +387,7 @@ function doGet(e) {
     if (!p.all) {
       /* The key script checks a login code (some key scripts use GET). */
       if (p.gate && p.dev) return gatePass_(p.dev, p.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
-      return json_({ ok: true, version: VERSION, pong: true });
+      return json_({ ok: true, version: VERSION, pong: true, login: 'username-code' });
     }
     if (!gatePass_(p.dev, p.gate)) return json_({ ok: false, reason: 'gate' });
 

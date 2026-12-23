@@ -30,6 +30,8 @@ The live game currently uses the original school-account deployment (`backend.ur
 
 The player types a username on the game's login screen. `backend/Code.gs` makes a 12-character code from the username (the first 12 characters of a SHA-256 hash of the lower-case name, in upper case). The same username always gives the same code. The code is saved as that device's pass in the `Access` tab (`Dev, Name, Code, CodeExp, LastSeen`) and, when the player has an account, in the `Code` column of their `Users` row. The pass lasts `passTtlMs` (7 days); after that the player types the username again. There is no Device ID, no one-try code from the owner, and no lock.
 
+Before the game sends a username, it reads the sheet script's `?ping=1` reply and looks for `login: "username-code"`. If the sheet still has an old script (no such flag), the game shows error GATE-103, sends no username, and nothing gets locked. The **Test connection** button also reports an old sheet script.
+
 ## Deploy the sheet script
 
 1. Open the spreadsheet, then **Extensions → Apps Script**.
