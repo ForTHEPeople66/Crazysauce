@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0F1B3A">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230F1B3A'/%3E%3Ccircle cx='32' cy='32' r='21' fill='none' stroke='%23F4B52E' stroke-width='6'/%3E%3Cpath d='M17 33c0-8 8-12 16-11s14 4 14 10-7 11-16 10-14-3-14-9z' fill='%23F0B25A' stroke='%234A2A0A' stroke-width='3'/%3E%3C/svg%3E">
 <meta name="description" content="Sauce Boss: a one-button chicken tender dipping arcade game.">
 <title>Sauce Boss</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -137,14 +138,15 @@ canvas{
   overflow:hidden; /* short menus stay fixed — no accidental scroll */
 }
 /* Screens that can outgrow the viewport: allow scroll, but hide the scrollbar chrome */
-#menu,#shop,#tenderShop,#bowlShop,#driveShop,#ach,#boost,#how,#gambling,#settings,#faces,#over,#level2{
+#menu,#shop,#tenderShop,#bowlShop,#driveShop,#ach,#boost,#how,#gambling,#settings,#faces,#over,#level2,#gate,#lbAuth,#keyLock{
   overflow-y:auto;
   -webkit-overflow-scrolling:touch;
   scrollbar-width:none;
 }
 #menu::-webkit-scrollbar,#shop::-webkit-scrollbar,#tenderShop::-webkit-scrollbar,#bowlShop::-webkit-scrollbar,#driveShop::-webkit-scrollbar,
 #ach::-webkit-scrollbar,#boost::-webkit-scrollbar,#how::-webkit-scrollbar,#gambling::-webkit-scrollbar,
-#settings::-webkit-scrollbar,#faces::-webkit-scrollbar,#over::-webkit-scrollbar,#level2::-webkit-scrollbar{
+#settings::-webkit-scrollbar,#faces::-webkit-scrollbar,#over::-webkit-scrollbar,#level2::-webkit-scrollbar,
+#gate::-webkit-scrollbar,#lbAuth::-webkit-scrollbar,#keyLock::-webkit-scrollbar{
   display:none;
   width:0;height:0;
 }
@@ -848,8 +850,8 @@ html.sauce-fs main,html.sauce-fs .stage{width:100%;height:100%;min-height:0}
       <p class="lede">Give the owner this Device ID. They will give you the username and password for this device only.</p>
       <div class="gate-dev" id="gateDev">----</div>
       <div class="lb-post" id="gateForm">
-        <input id="gateUser" placeholder="Username" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Username">
-        <input id="gatePass" placeholder="Password" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Password">
+        <input id="gateUser" placeholder="Username" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="Username">
+        <input id="gatePass" placeholder="Password" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="Password">
         <button class="btn" id="gateGo" type="button">Enter</button>
         <p class="lb-src">The code changes every 90 seconds. You only get ONE try: a wrong code locks this device for 10 minutes.</p>
       </div>
@@ -882,12 +884,13 @@ html.sauce-fs main,html.sauce-fs .stage{width:100%;height:100%;min-height:0}
 (function(){
 'use strict';
 /* ---------- access gate: a username + password from the sheet, one try, locked for 10 minutes if wrong ---------- */
-var gateCb=null,gateTimer=null;
+var gateCb=null,gateTimer=null,gateBusy=false;
 function gEl(i){return document.getElementById(i);}
 window.gateOpen=function(cb){
   if(cb)gateCb=cb;
   if(gEl('loader')){setTimeout(function(){window.gateOpen();},300);return;} /* wait for the loading screen */
   var el=gEl('gate');if(!el||!el.hidden)return;
+  gateBusy=false;
   gEl('gateDev').textContent=window.SauceLB.deviceShort();
   gEl('gateUser').value='';gEl('gatePass').value='';
   el.hidden=false;gateRender('');
@@ -918,14 +921,20 @@ function gateClose(){
   if(cb)cb();
 }
 function gateSubmit(){
+  if(gateBusy)return; /* one request per try: a second Enter or tap must not use up the one try */
   var btn=gEl('gateGo'),msg=gEl('gateMsg');
-  btn.disabled=true;msg.textContent='Checking...';
-  window.SauceLB.gateTry(gEl('gateUser').value,gEl('gatePass').value).then(function(r){
-    btn.disabled=false;
+  var user=String(gEl('gateUser').value||'').trim(),pass=String(gEl('gatePass').value||'').trim();
+  if(!user||!pass){msg.textContent='Enter the username and password from the owner.';return;}
+  gateBusy=true;btn.disabled=true;msg.textContent='Checking...';
+  window.SauceLB.gateTry(user,pass).then(function(r){
+    btn.disabled=false;gateBusy=false;
+    if(gEl('gate').hidden)return; /* the gate already closed: ignore any late reply */
     if(r.ok){gateClose();return;}
     if(r.reason==='net'){msg.textContent=r.msg;return;} /* could not reach the sheet: the try was NOT used */
     gEl('gatePass').value='';
     gateRender(r.reason==='wrong'?'Wrong code. This device is locked for 10 minutes.':'');
+  },function(){
+    btn.disabled=false;gateBusy=false;msg.textContent='Something went wrong. Try again.';
   });
 }
 /* "Test connection": says in plain words which of the two Google scripts is the problem */
