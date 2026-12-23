@@ -8,6 +8,7 @@
    Error codes:
      CFG-101  leaderboard-data.json could not be loaded
      GATE-101 / GATE-102  login check: server unreachable / unexpected reply
+     GATE-103  the sheet script is an old version without the username login; nothing was sent and nothing is locked
      GATE-401  the pass ran out (it lasts one week), was revoked, or is not for this device: reload the game and log in with your username again
      LB-101   scores request failed (network / HTTP)
      LB-102   scores reply not understood (old Code.gs deployed?)
@@ -124,8 +125,25 @@ function call(body){
     .then(function(j){if(j&&j.reason==='gate'&&body.action!=='gate')gateLose();return j;});
 }
 
+/* Asks the sheet script for its ping and says whether it knows the username login. An old script has no
+   "login" flag. A good answer is kept for this page visit; any other answer is asked again next time, so
+   deploying the new script works without a reload. */
+var scriptP=null;
+function scriptLogin(){
+  if(scriptP)return scriptP;
+  var url=cfg.backend.url+(cfg.backend.url.indexOf('?')<0?'?':'&')+'ping=1&t='+Date.now();
+  scriptP=probe(url).then(function(r){
+    if(r.state==='blocked')return 'blocked';
+    if(r.state!=='json'||!r.j||!r.j.ok)return 'bad';
+    return r.j.login==='username-code'?'ok':'old';
+  });
+  return scriptP;
+}
+
 /* Logs in with a username. Resolves {ok:true}, or {ok:false,msg}. The sheet makes a 12-character code from the
-   username and that code is the device pass. A second call while one is on its way shares the same request. */
+   username and that code is the device pass. A second call while one is on its way shares the same request.
+   Before anything is sent, the ping reply is checked: an old sheet script would treat the username as a wrong
+   owner code and lock the device for 10 minutes, so with an old script no gate request is sent at all. */
 var gateP=null;
 function gateTry(name){
   if(gateP)return gateP;
@@ -134,10 +152,16 @@ function gateTry(name){
     if(gateOk())return {ok:true}; /* already logged in (for example by the key script check) */
     name=String(name||'').replace(/\s+/g,' ').trim();
     if(!name)return {ok:false,msg:'Enter your username.'};
-    return call({action:'gate',dev:devId(),name:name}).then(function(j){
-      if(j&&j.ok&&j.token){store(GATE_KEY,j.token);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||3600000)));return {ok:true};}
-      if(gateOk())return {ok:true}; /* a pass arrived from another reply */
-      return {ok:false,msg:explain(j,'GATE')};
+    return scriptLogin().then(function(state){
+      if(state==='ok')return call({action:'gate',dev:devId(),name:name}).then(function(j){
+        if(j&&j.ok&&j.token){store(GATE_KEY,j.token);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||3600000)));return {ok:true};}
+        if(gateOk())return {ok:true}; /* a pass arrived from another reply */
+        return {ok:false,msg:explain(j,'GATE')};
+      });
+      scriptP=null; /* not a good answer: check again on the next try */
+      if(state==='old')return {ok:false,msg:explain({reason:'old-script'},'GATE')};
+      if(state==='bad')return {ok:false,msg:explain({reason:'bad-reply',raw:'ping'},'GATE')};
+      return {ok:false,msg:explain({reason:'net'},'GATE')};
     });
   }).then(function(r){gateP=null;return r;},function(e){gateP=null;throw e;});
   return gateP;
@@ -161,7 +185,8 @@ function diagnose(){
         if(r.state==='blocked')add(false,'Sheet script: the browser could not reach it. Check that the address in leaderboard-data.json is the one ending in /exec, that the script is deployed with Execute as: Me and Who has access: Anyone (anything else causes exactly this), and that no ad blocker blocks script.google.com.');
         else if(r.state==='html')add(false,'Sheet script: it answered with a web page, not data. Deploy it as a Web app with Who has access: Anyone and use the address that ends in /exec.');
         else if(!(r.j.version>=21))add(false,'Sheet script: it answers, but it is an old version ('+(r.j.version||'?')+'). Paste the newest Code.gs and deploy a new version.');
-        else add(true,'Sheet script: OK (version '+r.j.version+').');
+        else if(r.j.login!=='username-code')add(false,'Sheet script: it is an OLD version without the username login (error GATE-103). Paste the new backend/Code.gs into the spreadsheet script and deploy a new version. Players cannot log in until then.');
+        else add(true,'Sheet script: OK (version '+r.j.version+'), username login is available.');
       }
       if(!key){add(false,'Key script: "keyUrl" is empty in leaderboard-data.json.');return out;}
       return probe(key+(key.indexOf('?')<0?'?':'&')+'t='+Date.now()).then(function(k){
@@ -200,6 +225,7 @@ function report(code,detail){
 /* Turns a failed reply into a player-friendly message that includes the error code, and reports it. */
 function explain(j,prefix){
   j=j||{};
+  if(j.reason==='old-script')return 'The sheet script is old and does not have the username login yet (error GATE-103). Nothing was sent, so this device is not locked. Tell the owner to deploy the new sheet script (backend/Code.gs), then tap Log in again.';
   if(j.reason==='gate')return 'Your login has run out (error GATE-401). Reload the game and log in with your username again.';
   if(j.reason==='net'){
     report(prefix+'-101',j.raw);
