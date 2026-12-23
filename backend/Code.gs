@@ -10,7 +10,7 @@
  *   Dips       Name, Score, Dips, Cash, Level, Mode, Updated   (derived from Normal + Infinite)
  *   Cash       Name, Score, Dips, Cash, Level, Mode, Updated   (derived from Normal + Infinite)
  *   Users      Name, Password, Code, Token, TokenExp, Created, LastSeen, TotalDips, BestScore, BestCash, BestLevel   (password stored as plain text)
- *   Access     Dev, Name, Code, CodeExp, LastSeen
+ *   Access     Name, Code, CodeExp, LastSeen
  *   Money Log  Time, Name, Change, Balance, Source, Detail
  *   Admin      Id, Time, Name, Type, Item, Amount, Note, Status, Result
  *   Errors     Time, Code, Detail, Name, Page, UserAgent
@@ -22,10 +22,9 @@
  *
  * Actions used by leaderboard.js:
  *   GET  ?ping=1                         -> {ok, version, pong, login:'username-code'}  (the login flag lets the game spot an old sheet script)
- *   GET  ?all=1&spec=..&limit=..&gate=..&dev=.. -> {ok, version, boards:{id:[row]}}
- *   POST {action:'gate', dev, name}             -> {ok, token, code, name, ttl}  (12-character code made from the username)
- *   POST {action:'register', name, password}    -> {ok, name, token}
- *   POST {action:'login', name, password}       -> {ok, name, token}
+ *   GET  ?all=1&spec=..&limit=..&gate=..         -> {ok, version, boards:{id:[row]}}
+ *   POST {action:'register', name, password}    -> {ok, name, token, code, ttl}   (account login; creates the account)
+ *   POST {action:'login', name, password}       -> {ok, name, token, code, ttl}   (account login)
  *   POST {action:'stage', name, token, mode}    -> {ok, ticket}
  *   POST {action:'commit', ticket, name, runId, mode, score, dips, cash, level}
  *   POST {action:'submit', name, token, runId, mode, score, dips, cash, level}
@@ -33,13 +32,14 @@
  *   POST {action:'grants', name, token}         -> {ok, grants:[{id,type,kind,item,amount,note}]}
  *   POST {action:'ack', name, token, results:[{id,ok,msg}]}
  *   POST {action:'log', code, detail, name, page, ua}
- *   POST {action:'verify', dev, gate}           -> used by KeyServer.gs to check a login code
- *   GET  ?gate=..&dev=..                        -> the same check, for key scripts that use GET
- * Every action except 'gate' must carry the login code (gate) and the device id (dev).
+ *   POST {action:'verify', gate}                -> used by KeyServer.gs to check a login code
+ *   GET  ?gate=..                               -> the same check, for key scripts that use GET
+ * Every action except register and login must carry the login code (gate). There is no device id.
  *
- * Login: the player types a username. The script makes a 12-character code from the username
- * (the same name always gives the same code), saves it as the pass for that device in the Access
- * tab, and saves it in the Code column of the player's Users row when an account exists.
+ * Login: the player logs in with the account name and password (or creates the account first).
+ * A correct login answers with the 12-character code made from the username (the same name always
+ * gives the same code). The code is saved in the Access tab (Name, Code, CodeExp, LastSeen) and in
+ * the Code column of the Users row, and it is the pass that every other request must carry.
  */
 
 var VERSION = 21;
@@ -60,7 +60,7 @@ var HEADERS = {
   'Dips': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
   'Cash': ['Name', 'Score', 'Dips', 'Cash', 'Level', 'Mode', 'Updated'],
   'Users': ['Name', 'Password', 'Code', 'Token', 'TokenExp', 'Created', 'LastSeen', 'TotalDips', 'BestScore', 'BestCash', 'BestLevel'],
-  'Access': ['Dev', 'Name', 'Code', 'CodeExp', 'LastSeen'],
+  'Access': ['Name', 'Code', 'CodeExp', 'LastSeen'],
   'Money Log': ['Time', 'Name', 'Change', 'Balance', 'Source', 'Detail'],
   'Admin': ['Id', 'Time', 'Name', 'Type', 'Item', 'Amount', 'Note', 'Status', 'Result'],
   'Errors': ['Time', 'Code', 'Detail', 'Name', 'Page', 'UserAgent'],
@@ -185,53 +185,50 @@ function rnd_(len) {
   return o;
 }
 
-/* ---------- access: device login codes ---------- */
+/* ---------- access: login codes (one pass per account, no device id) ---------- */
 
-function findAccess_(dev) {
-  var v = values_(TAB.ACCESS), d = str_(dev).trim();
+function findAccess_(name) {
+  var v = values_(TAB.ACCESS), low = str_(name).trim().toLowerCase();
   for (var i = 1; i < v.length; i++) {
-    if (str_(v[i][0]).trim() === d) return { row: i + 1, data: v[i] };
+    if (str_(v[i][0]).trim().toLowerCase() === low) return { row: i + 1, data: v[i] };
   }
   return null;
 }
 
-function newAccessRow_(dev) {
+function newAccessRow_(name) {
   var s = sheet_(TAB.ACCESS);
-  var blank = ['', '', '', 0, 0];
-  blank[0] = str_(dev).trim();
-  s.appendRow(blank);
-  return findAccess_(dev);
+  s.appendRow([str_(name).trim(), '', 0, 0]);
+  return findAccess_(name);
 }
 
 function writeAccess_(row, data) {
-  sheet_(TAB.ACCESS).getRange(row, 1, 1, 5).setValues([[data[0], data[1] || '', data[2] || '', data[3] || 0, data[4] || 0]]);
+  sheet_(TAB.ACCESS).getRange(row, 1, 1, 4).setValues([[data[0], data[1] || '', data[2] || 0, data[3] || 0]]);
 }
 
-function gatePass_(dev, gate) {
-  if (!dev || !gate) return null;
-  var a = findAccess_(dev);
-  if (!a) return null;
-  var d = a.data;
-  if (str_(d[2]) !== str_(gate)) return null;
-  if (num_(d[3]) <= now_()) return null;
-  return a;
+/* A login code is valid while its row in the Access tab is not expired. No device id is involved. */
+function gatePass_(gate) {
+  gate = str_(gate).trim();
+  if (!gate) return null;
+  var v = values_(TAB.ACCESS);
+  for (var i = 1; i < v.length; i++) {
+    if (str_(v[i][1]).trim() === gate && num_(v[i][2]) > now_()) return { row: i + 1, data: v[i] };
+  }
+  return null;
 }
 
-/* The login: username -> 12-character code. Saves the code for this device (Access tab) and on the account row (Users tab). */
-function loginCode_(dev, rawName, cfg) {
-  var cn = cleanName_(rawName, cfg.nameMaxLength);
-  if (cn.err) return { err: cn.err };
-  var code = userCode_(cn.name);
+/* Saves the 12-character code for an account in the Access tab and in the Code column of its Users row. */
+function touchPass_(name, cfg) {
+  var code = userCode_(name);
   var now = now_();
-  var a = findAccess_(dev);
-  if (!a) a = newAccessRow_(dev);
-  writeAccess_(a.row, [a.data[0], cn.name, code, now + cfg.passTtlMs, now]);
-  var u = findUser_(cn.name);
+  var a = findAccess_(name);
+  if (!a) a = newAccessRow_(name);
+  writeAccess_(a.row, [a.data[0] || name, code, now + cfg.passTtlMs, now]);
+  var u = findUser_(name);
   if (u && str_(u.data[2]) !== code) {
     u.data[2] = code;
     writeUser_(u.row, u.data);
   }
-  return { name: cn.name, code: code };
+  return code;
 }
 
 /* ---------- users ---------- */
@@ -386,10 +383,11 @@ function doGet(e) {
     var p = (e && e.parameter) || {};
     if (!p.all) {
       /* The key script checks a login code (some key scripts use GET). */
-      if (p.gate && p.dev) return gatePass_(p.dev, p.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
+      if (p.gate) return gatePass_(p.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
       return json_({ ok: true, version: VERSION, pong: true, login: 'username-code' });
     }
-    if (!gatePass_(p.dev, p.gate)) return json_({ ok: false, reason: 'gate' });
+    var pass = gatePass_(p.gate);
+    if (!pass) return json_({ ok: false, reason: 'gate' });
 
     var cfg = config_();
     var limit = Math.max(1, Math.min(100, int_(p.limit) || cfg.limit));
@@ -412,12 +410,8 @@ function doGet(e) {
       boards[id] = rows.slice(0, limit);
     });
 
-    var a = findAccess_(p.dev);
-    if (a) {
-      var d = a.data;
-      d[4] = now_();
-      writeAccess_(a.row, d);
-    }
+    pass.data[3] = now_();
+    writeAccess_(pass.row, pass.data);
     return json_({ ok: true, version: VERSION, boards: boards });
   } catch (err) {
     return json_({ ok: false, reason: 'bad-reply', raw: String(err && err.message || err).slice(0, 160) });
@@ -433,34 +427,13 @@ function doPost(e) {
     var action = str_(body.action);
     var cfg = config_();
 
-    /* The login is the only action without a code. A username becomes a 12-character code and a device pass. */
-    if (action === 'gate') {
-      var l = lock_();
-      try {
-        var dev = str_(body.dev).trim();
-        if (dev.length < 8) return json_({ ok: false, reason: 'bad request' });
-        var out = loginCode_(dev, body.name != null ? body.name : body.user, cfg);
-        if (out.err) return json_({ ok: false, reason: out.err });
-        return json_({ ok: true, token: out.code, code: out.code, name: out.name, ttl: cfg.passTtlMs });
-      } finally { l.releaseLock(); }
-    }
-
     /* KeyServer.gs asks whether a login code is still valid. */
     if (action === 'verify') {
-      return gatePass_(body.dev, body.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
+      return gatePass_(body.gate) ? json_({ ok: true, version: VERSION }) : json_({ ok: false, reason: 'gate' });
     }
 
-    /* Everything else needs a valid pass for this device. */
-    if (!gatePass_(body.dev, body.gate)) return json_({ ok: false, reason: 'gate' });
-
-    if (action === 'log') {
-      sheet_(TAB.ERRORS).appendRow([
-        new Date(now_()).toISOString(), str_(body.code).slice(0, 20), str_(body.detail).slice(0, 300),
-        str_(body.name).slice(0, 40), str_(body.page).slice(0, 100), str_(body.ua).slice(0, 200)
-      ]);
-      return json_({ ok: true });
-    }
-
+    /* Account login and sign-up are the only actions without a code. A correct login also answers with the
+       12-character code made from the username; that code is saved in the Access tab and in the Users row. */
     if (action === 'register' || action === 'login') {
       var l2 = lock_();
       try {
@@ -474,9 +447,11 @@ function doPost(e) {
         if (action === 'register') {
           if (existing) return json_({ ok: false, reason: 'That name is taken. Log in instead.' });
           var token2 = rnd_(32);
+          var code2 = userCode_(cn.name);
           /* Password is stored as plain text: the sheet is private and only friends play. */
-          sheet_(TAB.USERS).appendRow([cn.name, password, userCode_(cn.name), token2, now2 + 30 * 86400000, now2, now2, 0, 0, 0, 1]);
-          return json_({ ok: true, name: cn.name, token: token2 });
+          sheet_(TAB.USERS).appendRow([cn.name, password, code2, token2, now2 + 30 * 86400000, now2, now2, 0, 0, 0, 1]);
+          touchPass_(cn.name, cfg);
+          return json_({ ok: true, name: cn.name, token: token2, code: code2, ttl: cfg.passTtlMs });
         }
         if (!existing) return json_({ ok: false, reason: 'Wrong username or password.' });
         var ud = existing.data;
@@ -484,8 +459,20 @@ function doPost(e) {
         var token3 = rnd_(32);
         ud[2] = userCode_(ud[0]); ud[3] = token3; ud[4] = now2 + 30 * 86400000; ud[6] = now2;
         writeUser_(existing.row, ud);
-        return json_({ ok: true, name: ud[0], token: token3 });
+        var code3 = touchPass_(ud[0], cfg);
+        return json_({ ok: true, name: ud[0], token: token3, code: code3, ttl: cfg.passTtlMs });
       } finally { l2.releaseLock(); }
+    }
+
+    /* Everything else needs a valid login code. */
+    if (!gatePass_(body.gate)) return json_({ ok: false, reason: 'gate' });
+
+    if (action === 'log') {
+      sheet_(TAB.ERRORS).appendRow([
+        new Date(now_()).toISOString(), str_(body.code).slice(0, 20), str_(body.detail).slice(0, 300),
+        str_(body.name).slice(0, 40), str_(body.page).slice(0, 100), str_(body.ua).slice(0, 200)
+      ]);
+      return json_({ ok: true });
     }
 
     if (action === 'stage') {
