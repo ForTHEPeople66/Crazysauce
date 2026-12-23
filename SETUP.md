@@ -5,7 +5,7 @@ The game (`index.html`, `leaderboard.js`) reads `leaderboard-data.json` and talk
 | Part | What it does | Where it lives |
 | --- | --- | --- |
 | Sheet script (`backend/Code.gs`) | Accounts, scores, money log, admin gifts, error log, login codes | Spreadsheet script (bound to the leaderboard sheet) |
-| Key script (`KeyServer.gs`) | Hands out the game key only to a player with a valid login code | Separate Apps Script project |
+| Key script (`backend/KeyServer.gs` sample) | Hands out the game key only to a player with a valid login code | Separate Apps Script project (school account; holds your real key) |
 
 The live game currently uses the original school-account deployment (`backend.url` and `keyUrl` in `leaderboard-data.json`). The connected spreadsheet **Sauce Boss Online — Leaderboard** (`1VsRfxEZfyqjrzxpNnFDBBJTzs329weKpSwqYn8mWcxM`) is already filled with the matching tabs and headers.
 
@@ -47,7 +47,18 @@ The sheet holds login codes, sign-in tokens and player passwords. Passwords are 
 
 ## Key script
 
-`KeyServer.gs` is not in this repository because it holds the game key that decrypts `index.html`. It must match the key used to build `index.html`. Its checks go through the sheet script (`verify`, or a GET with `gate`) and `ping`. Point `SHEET_SCRIPT_URL` in the key script at this sheet script's `/exec` URL, then deploy a new version of the key script.
+`backend/KeyServer.gs` is a sample of the key script for the new login. It holds no real game key: `GAME_KEY` is only a placeholder. The real key (64 hex characters) that decrypts `index.html` stays in your school Apps Script project. Do not put the real key in GitHub. The key must match the one used to build `index.html`.
+
+The sample checks only the 12-character login code. It sends `{action:'verify', gate}` to the sheet script and answers the game with the key when the code is valid. There is no device id. Extra parameters (for example `dev` from an older game file) are ignored.
+
+To match the school key script to the sample:
+
+1. Open the school key script project in Apps Script.
+2. Copy your real 64-character key into `GAME_KEY` in that project (the sample has only a placeholder).
+3. Put the new sheet script's `/exec` URL (`backend/Code.gs`, version 21 or newer) in `SHEET_SCRIPT_URL`.
+4. Compare the checks with `backend/KeyServer.gs`: `?gate=CODE` asks the sheet script with `{action:'verify', gate}` and answers the game with `key` when it is valid; a bad code answers `{ok:false, reason:'gate'}`; a request without `gate` answers `{ok:true, version, open}`. Remove any device id check.
+5. Save, then **Deploy → Manage deployments → Edit → Version: New version → Deploy**.
+6. Open the game and tap **Test connection**. The sheet script should be OK (version 21 or newer), the key script should be OK (version 3), and the key script to sheet script check should be OK.
 
 ## Switching the game to the new sheet
 
