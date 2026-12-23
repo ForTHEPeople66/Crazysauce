@@ -2,14 +2,15 @@
    - Settings come from leaderboard-data.json; scores/accounts live in a Google Sheet via the Apps Script in Code.gs.
    - All tabs are fetched in ONE request while the loading screen plays, then cached, so switching tabs is instant.
    - Anything that fails gets an error code (shown to the player) and is reported to the "Errors" tab of the sheet.
-   Access gate: the game shows a Device ID and asks for a username + password that only exist in the sheet
-   (Sauce Boss > Show access code, then type the Device ID). Every device has its own code, it changes every 90 seconds, and a
-   device gets ONE try (a wrong code locks it for 10 minutes). A correct code gives the device a pass that lasts one week and
-   that every request to the sheet must carry (it only works on the device it was made for).
+   Login: the player logs in with the account name and password from the Users tab (or creates the account on the
+   same screen). The sheet script answers a correct login with a 12-character code made from the username (the same
+   name always gives the same code), saves it in the Access tab and in the Users tab, and that code is the pass for
+   one week. Every request to the sheet must carry the pass. There is no device id.
    Error codes:
      CFG-101  leaderboard-data.json could not be loaded
-     GATE-101 / GATE-102  access code check: server unreachable / unexpected reply
-     GATE-401  the pass ran out (it lasts one week), was revoked, or is not for this device: reload the game and enter the code again
+     GATE-101 / GATE-102  login check: server unreachable / unexpected reply
+     GATE-103  the sheet script is an old version without the account login; nothing was sent and nothing is locked
+     GATE-401  the login code ran out (it lasts one week): reload the game and log in with your account again
      LB-101   scores request failed (network / HTTP)
      LB-102   scores reply not understood (old Code.gs deployed?)
      AUTH-101 / AUTH-102   sign-in server unreachable / unexpected reply
@@ -54,15 +55,17 @@ function load(){
     })
     .then(function(){
       if(online()&&gateOk())startBackground();
-      else settle(); /* nothing to load until the access code has been entered */
+      else settle(); /* nothing to load until the player has logged in */
     });
   return ready;
 }
 
-/* Everything that talks to the sheet, started once the access gate has been passed. */
+/* Everything that talks to the sheet, started once the player has logged in. */
 var bgStarted=false;
 function startBackground(){
   fetchAll().then(settle); /* every leaderboard tab in one request */
+  if(bgStarted)return; /* timers start once, even if the gate is passed again in the same visit */
+  bgStarted=true;
   setTimeout(function(){flush();flushMoney();},2500); /* send anything that could not be sent last time */
   setTimeout(checkGrants,3000); /* gifts from the sheet's Admin tab */
   startGrantPolling();
@@ -80,27 +83,15 @@ function logout(){store(NAME_KEY,null);store(TOKEN_KEY,null);}
 function skipped(){return read(SKIP_KEY)==='1';}
 function setSkipped(v){store(SKIP_KEY,v?'1':null);}
 
-/* ---- access gate ---- */
-var GATE_KEY='sauceboss-gate',GATE_EXP_KEY='sauceboss-gate-exp',DEV_KEY='sauceboss-dev',LOCK_KEY='sauceboss-gatelock';
+/* ---- login and pass (the 12-character code from the sheet login) ---- */
+var GATE_KEY='sauceboss-gate',GATE_EXP_KEY='sauceboss-gate-exp';
 var gateNoted=0,gateHandler=null;
-/* The first 8 characters are the Device ID shown on the gate screen (letters and digits that are easy to read out loud). */
-function devId(){
-  var d=read(DEV_KEY);
-  if(!d){
-    var a='ABCDEFGHJKMNPQRSTUVWXYZ23456789',o='';
-    for(var i=0;i<8;i++)o+=a.charAt(Math.floor(Math.random()*a.length));
-    d=o+newId()+newId();
-    store(DEV_KEY,d);
-  }
-  return d;
-}
-function deviceShort(){var d=devId().slice(0,8).toUpperCase();return d.slice(0,4)+'-'+d.slice(4);}
 function gateExp(){return Number(read(GATE_EXP_KEY))||0;}
 function gateOk(){return !!read(GATE_KEY)&&(Number(read(GATE_EXP_KEY))||0)>Date.now();}
 function gateToken(){return gateOk()?read(GATE_KEY):'';}
-function gateLockedUntil(){var u=Number(read(LOCK_KEY))||0;return u>Date.now()?u:0;}
+function gateLockedUntil(){return 0;} /* kept for older game code: the account login has no lock */
 function onGateNeeded(fn){gateHandler=fn;}
-function notifyGate(){ /* tells the game to ask for the access code (at most every 4 seconds) */
+function notifyGate(){ /* tells the game to show the login screen again (at most every 4 seconds) */
   var now=Date.now();
   if(gateHandler&&now-gateNoted>4000){gateNoted=now;try{gateHandler();}catch(e){}}
 }
@@ -108,38 +99,69 @@ function gateLose(){store(GATE_KEY,null);store(GATE_EXP_KEY,null);notifyGate();}
 
 /* POST JSON as text/plain so the browser skips the CORS preflight that Apps Script can't answer.
    Never rejects: resolves the parsed reply, or {ok:false,reason:'net'|'bad-reply'|'gate',raw}.
-   Every request except the gate check itself carries the pass; without one nothing is sent. */
+   Login and register need no pass; every other request carries the 12-character code from the sheet login.
+   Without a pass nothing is sent. */
 function call(body){
-  if(body.action!=='gate'){
+  var open=body.action==='login'||body.action==='register';
+  if(!open){
     var tk=gateToken();
     if(!tk){notifyGate();return Promise.resolve({ok:false,reason:'gate'});}
     body.gate=tk;
-    body.dev=devId(); /* the pass only works on the device it was made for */
   }
   return fetch(cfg.backend.url,{method:'POST',keepalive:true,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)})
     .then(function(r){return r.text();})
     .then(function(t){try{return JSON.parse(t);}catch(e){return {ok:false,reason:'bad-reply',raw:String(t).slice(0,80)};}},
           function(err){return {ok:false,reason:'net',raw:String(err&&err.message||err)};})
-    .then(function(j){if(j&&j.reason==='gate'&&body.action!=='gate')gateLose();return j;});
+    .then(function(j){if(j&&j.reason==='gate'&&!open)gateLose();return j;});
 }
 
-/* One try. Resolves {ok:true}, or {ok:false,reason:'wrong'|'locked',until} (locked until that time, in ms), or {ok:false,reason:'net',msg}
-   (the server could not be reached: that does not use up the try). */
-function gateTry(user,pass){
-  return load().then(function(){
-    if(!online())return {ok:true}; /* nothing to protect */
-    var lk=gateLockedUntil();
-    if(lk)return {ok:false,reason:'locked',until:lk};
-    return call({action:'gate',dev:devId(),user:String(user||''),pass:String(pass||'')}).then(function(j){
-      if(j&&j.ok&&j.token){store(GATE_KEY,j.token);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||3600000)));store(LOCK_KEY,null);return {ok:true};}
-      if(j&&(j.reason==='wrong'||j.reason==='locked')){
-        var until=Date.now()+(Number(j.wait)||600000);
-        store(LOCK_KEY,String(until));
-        return {ok:false,reason:j.reason,until:until};
-      }
-      return {ok:false,reason:'net',msg:explain(j,'GATE')};
-    });
+/* Asks the sheet script for its ping and says whether it knows the account login (the "login" flag). An old
+   script has no such flag. A good answer is kept for this page visit; any other answer is asked again next
+   time, so deploying the new script works without a reload. */
+var scriptP=null;
+function scriptLogin(){
+  if(scriptP)return scriptP;
+  var url=cfg.backend.url+(cfg.backend.url.indexOf('?')<0?'?':'&')+'ping=1&t='+Date.now();
+  scriptP=probe(url).then(function(r){
+    if(r.state==='blocked')return 'blocked';
+    if(r.state!=='json'||!r.j||!r.j.ok)return 'bad';
+    return r.j.login==='username-code'?'ok':'old';
   });
+  return scriptP;
+}
+
+/* Logs in with the account name and password (create=true makes a new account). Resolves {ok:true}, or
+   {ok:false,msg}. A correct login answers with the 12-character code made from the username; that code is
+   saved as the pass for the sheet requests and for the key script. A second call while one is on its way
+   shares the same request. Before anything is sent, the ping reply is checked: with an old sheet script no
+   login request is sent at all. */
+var gateP=null;
+function gateTry(user,pass,create){
+  if(gateP)return gateP;
+  gateP=load().then(function(){
+    if(!online())return {ok:true}; /* nothing to protect */
+    if(gateOk())return {ok:true}; /* already logged in (for example by the key script check) */
+    user=String(user||'').replace(/\s+/g,' ').trim();
+    if(!user)return {ok:false,msg:'Enter your username.'};
+    pass=String(pass||'');
+    if(!pass)return {ok:false,msg:'Enter your password.'};
+    return scriptLogin().then(function(state){
+      if(state==='ok')return call({action:create?'register':'login',name:user,password:pass}).then(function(j){
+        if(j&&j.ok&&j.token&&j.code){
+          store(GATE_KEY,j.code);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||7*86400000)));
+          store(NAME_KEY,j.name);store(TOKEN_KEY,j.token);setSkipped(false);
+          return {ok:true};
+        }
+        if(gateOk())return {ok:true}; /* a pass arrived from another reply */
+        return {ok:false,msg:explain(j,'GATE')};
+      });
+      scriptP=null; /* not a good answer: check again on the next try */
+      if(state==='old')return {ok:false,msg:explain({reason:'old-script'},'GATE')};
+      if(state==='bad')return {ok:false,msg:explain({reason:'bad-reply',raw:'ping'},'GATE')};
+      return {ok:false,msg:explain({reason:'net'},'GATE')};
+    });
+  }).then(function(r){gateP=null;return r;},function(e){gateP=null;throw e;});
+  return gateP;
 }
 
 /* ---- connection test: says in plain words which part is wrong ---- */
@@ -160,16 +182,17 @@ function diagnose(){
         if(r.state==='blocked')add(false,'Sheet script: the browser could not reach it. Check that the address in leaderboard-data.json is the one ending in /exec, that the script is deployed with Execute as: Me and Who has access: Anyone (anything else causes exactly this), and that no ad blocker blocks script.google.com.');
         else if(r.state==='html')add(false,'Sheet script: it answered with a web page, not data. Deploy it as a Web app with Who has access: Anyone and use the address that ends in /exec.');
         else if(!(r.j.version>=21))add(false,'Sheet script: it answers, but it is an old version ('+(r.j.version||'?')+'). Paste the newest Code.gs and deploy a new version.');
-        else add(true,'Sheet script: OK (version '+r.j.version+').');
+        else if(r.j.login!=='username-code')add(false,'Sheet script: it is an OLD version without the account login (error GATE-103). Paste the new backend/Code.gs into the spreadsheet script and deploy a new version. Players cannot log in until then.');
+        else add(true,'Sheet script: OK (version '+r.j.version+'), account login is available.');
       }
       if(!key){add(false,'Key script: "keyUrl" is empty in leaderboard-data.json.');return out;}
       return probe(key+(key.indexOf('?')<0?'?':'&')+'t='+Date.now()).then(function(k){
         if(k.state==='blocked'){add(false,'Key script: the browser could not reach it. Check the address in "keyUrl" and that the key script is deployed with Who has access: Anyone.');return out;}
         if(k.state==='html'){add(false,'Key script: it answered with a web page, not data. Deploy it as a Web app with Who has access: Anyone and use the address ending in /exec.');return out;}
         add(k.j.open!==false,'Key script: '+(k.j.open===false?'it answers, but the game is CLOSED (GAME_OPEN is false).':'OK (version '+k.j.version+').'));
-        return probe(key+(key.indexOf('?')<0?'?':'&')+'gate=connection-test&dev=TEST0000&t='+Date.now()).then(function(l){
+        return probe(key+(key.indexOf('?')<0?'?':'&')+'gate=connection-test&t='+Date.now()).then(function(l){
           var j=l.j||{};
-          if(j.reason==='gate')add(true,'Key script to sheet script: OK. The key script can ask your sheet script about passes.');
+          if(j.reason==='gate')add(true,'Key script to sheet script: OK. The key script can ask your sheet script about login codes.');
           else if(j.reason==='down')add(false,'Key script to sheet script: the key script got no usable answer from your sheet script. '+(j.detail||'')+' Also check SHEET_SCRIPT_URL in the key script, and that you allowed it to connect to an external service.');
           else if(j.reason==='setup')add(false,'Key script: SHEET_SCRIPT_URL still says PASTE_THE_SHEET_SCRIPT_URL_HERE. Paste your sheet script address and deploy a new version.');
           else if(j.reason==='closed')add(false,'The game is closed: GAME_OPEN is false in the key script.');
@@ -199,7 +222,8 @@ function report(code,detail){
 /* Turns a failed reply into a player-friendly message that includes the error code, and reports it. */
 function explain(j,prefix){
   j=j||{};
-  if(j.reason==='gate')return 'Your access has run out (error GATE-401). Reload the game and enter the access code again.';
+  if(j.reason==='old-script')return 'The sheet script is old and does not have the account login yet (error GATE-103). Nothing was sent, so nothing is locked. Tell the owner to deploy the new sheet script (backend/Code.gs), then tap Log in again.';
+  if(j.reason==='gate')return 'Your login code has run out (error GATE-401). Reload the game and log in with your account again.';
   if(j.reason==='net'){
     report(prefix+'-101',j.raw);
     if(prefix==='GATE')return 'Could not reach the sheet script (error GATE-101). Your internet may be fine: this also happens when the script is not deployed with "Who has access: Anyone", or its address in leaderboard-data.json is wrong. Tap Test connection to see which.';
@@ -211,17 +235,24 @@ function explain(j,prefix){
 }
 
 /* action: 'register' or 'login'. Resolves {ok:true,name} or {ok:false,reason}. */
+var authP=null;
 function auth(action,name,password){
-  return load().then(function(){
+  if(authP)return authP; /* a second tap on Create account / Log in waits for the first reply */
+  authP=load().then(function(){
     if(!online())return {ok:false,reason:'Online leaderboard is not set up yet.'};
     name=String(name||'').replace(/\s+/g,' ').trim();
     if(!name)return {ok:false,reason:'Enter a username.'};
     if(!password)return {ok:false,reason:'Enter a password.'};
     return call({action:action==='register'?'register':'login',name:name,password:password}).then(function(j){
-      if(j&&j.ok&&j.token){store(NAME_KEY,j.name);store(TOKEN_KEY,j.token);setSkipped(false);return {ok:true,name:j.name};}
+      if(j&&j.ok&&j.token){
+        store(NAME_KEY,j.name);store(TOKEN_KEY,j.token);setSkipped(false);
+        if(j.code){store(GATE_KEY,j.code);store(GATE_EXP_KEY,String(Date.now()+(Number(j.ttl)||7*86400000)));}
+        return {ok:true,name:j.name};
+      }
       return {ok:false,reason:explain(j,'AUTH')};
     });
-  });
+  }).then(function(r){authP=null;return r;},function(e){authP=null;throw e;});
+  return authP;
 }
 
 function boardById(id){
@@ -236,7 +267,7 @@ function fetchAll(){
     if(!online()||!gateOk())return false; /* the boards are only given to someone who passed the gate */
     var spec=cfg.boards.map(function(b){return b.id+','+b.sortBy+','+(b.mode||'');}).join(';');
     var url=cfg.backend.url+(cfg.backend.url.indexOf('?')<0?'?':'&')+'all=1&spec='+encodeURIComponent(spec)+
-            '&limit='+cfg.limit+'&gate='+encodeURIComponent(gateToken())+'&dev='+encodeURIComponent(devId())+'&t='+Date.now();
+            '&limit='+cfg.limit+'&gate='+encodeURIComponent(gateToken())+'&t='+Date.now();
     return fetch(url)
       .then(function(r){if(!r.ok)throw {code:'LB-101',detail:'http '+r.status};return r.text();},
             function(err){throw {code:'LB-101',detail:String(err&&err.message||err)};})
@@ -251,7 +282,7 @@ function fetchAll(){
         lastErr='';return true;
       })
       .catch(function(e){
-        if(e&&e.code==='')return false; /* the pass expired: the game asks for the code again, nothing to report */
+        if(e&&e.code==='')return false; /* the pass expired: the game asks for the username again, nothing to report */
         lastErr=(e&&e.code)||'LB-101';
         report(lastErr,(e&&e.detail)||String(e));
         return false;
@@ -491,7 +522,7 @@ function submit(r){
       if(j&&j.ok){run.ticket='';invalidate();return {ok:true};}
       if(j&&j.reason==='auth'){logout();return {ok:false,reason:'Please sign in again.',needLogin:true};}
       if(j&&j.reason==='gate'){
-        enqueue({name:getName(),data:data}); /* kept on this device and sent once the code is entered again */
+        enqueue({name:getName(),data:data}); /* kept on this device and sent once the player logs in again */
         return {ok:true,queued:true,code:'GATE-401',reason:explain(j,'SUB')};
       }
       if(j&&(j.reason==='net'||j.reason==='bad-reply')){
@@ -534,7 +565,7 @@ function render(container,result,boardId){
 }
 
 window.SauceLB={load:load,isOnline:online,fetchBoard:fetchBoard,cached:cached,prefetch:fetchAll,invalidate:invalidate,
-  submit:submit,stage:stage,beginRun:beginRun,optimistic:optimistic,rollback:rollback,flush:flush,money:money,moneySnapshot:moneySnapshot,flushMoney:flushMoney,onGrant:onGrant,onAuthLost:onAuthLost,gateOk:gateOk,gateExp:gateExp,diagnose:diagnose,deviceShort:deviceShort,gateToken:gateToken,deviceId:devId,clearGate:function(){store(GATE_KEY,null);store(GATE_EXP_KEY,null);},config:function(){return cfg;},configError:function(){return cfgErr;},gateTry:gateTry,gateLockedUntil:gateLockedUntil,onGateNeeded:onGateNeeded,afterGate:afterGate,checkGrants:checkGrants,render:render,report:report,auth:auth,logout:logout,loggedIn:loggedIn,getName:getName,
+  submit:submit,stage:stage,beginRun:beginRun,optimistic:optimistic,rollback:rollback,flush:flush,money:money,moneySnapshot:moneySnapshot,flushMoney:flushMoney,onGrant:onGrant,onAuthLost:onAuthLost,gateOk:gateOk,gateExp:gateExp,diagnose:diagnose,gateToken:gateToken,clearGate:function(){store(GATE_KEY,null);store(GATE_EXP_KEY,null);},config:function(){return cfg;},configError:function(){return cfgErr;},gateTry:gateTry,gateLockedUntil:gateLockedUntil,onGateNeeded:onGateNeeded,afterGate:afterGate,checkGrants:checkGrants,render:render,report:report,auth:auth,logout:logout,loggedIn:loggedIn,getName:getName,
   skipped:skipped,setSkipped:setSkipped,boards:function(){return cfg.boards;}};
 load();
 })();
